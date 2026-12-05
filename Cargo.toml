@@ -1,7 +1,7 @@
 [package]
 name = "sofars"
 license = "MIT"
-repository = "https://github.com/astro-xao/sofars"
+repository = "https://github.com/meridian-astro/sofars"
 version = "0.6.3"
 edition = "2024"
 rust-version = "1.85"
