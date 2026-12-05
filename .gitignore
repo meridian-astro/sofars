@@ -1,2 +1,10 @@
 /target
 Cargo.lock
+bindings/python/target/
+bindings/python/.venv/
+bindings/python/dist/
+bindings/python/python/sofars/*.so
+bindings/python/python/sofars/*.pyd
+**/__pycache__/
+.pytest_cache/
+.mypy_cache/

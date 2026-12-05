@@ -11,7 +11,7 @@ documentation = "https://docs.rs/sofars"
 keywords = ["astronomy", "iau", "sofa"]
 categories = ["science", "mathematics"]
 readme = "README.md"
-exclude = [".devcontainer/", ".github/"]
+exclude = [".devcontainer/", ".github/", "bindings/"]
 
 [lints.rust]
 unsafe_code = "forbid"
