@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "sofars-py"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Python bindings for sofars with NumPy and Rayon parallel batch acceleration"
+repository = "https://github.com/meridian-astro/sofars"
+exclude = ["dist/", "sdist/", ".venv/", "target/", ".pytest_cache/", ".mypy_cache/"]
+
+[lib]
+name = "_sofars"
+crate-type = ["cdylib"]
+
+[dependencies]
+sofars = { path = "../.." }
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+numpy = "0.30"
+rayon = "1.10"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
