@@ -49,6 +49,30 @@ fn main() {
 }
 ```
 
+## Python Bindings
+
+`sofars` provides PyO3 + `rust-numpy` + Rayon Python bindings under [bindings/python/](bindings/python/README.md), exposing all 12 modules (`consts`, `ts`, `astro`, `cal`, `coords`, `eph`, `erst`, `fundargs`, `pnp`, `projection`, `star`, `vm`) with 0-ULP Rust bit parity, GIL release, and multi-core `*_batch` NumPy acceleration.
+
+```bash
+pip install sofars
+```
+
+### Performance vs. `pyerfa` (2 CPU cores)
+
+| Function | N | `pyerfa` | `sofars(par)` | Speedup vs `pyerfa` |
+| :--- | ---: | ---: | ---: | ---: |
+| `atco13 (fixed-epoch)` | 10,000 | 1649.688 ms | 3.117 ms | **529.28x** |
+| `atco13 (var-epoch)` | 10,000 | 1690.398 ms | 880.260 ms | **1.92x** |
+| `atciq` | 1,000,000 | 297.094 ms | 128.799 ms | **2.31x** |
+| `utctai` | 1,000,000 | 165.798 ms | 83.147 ms | **1.99x** |
+| `c2t06a` | 10,000 | 1033.246 ms | 476.389 ms | **2.17x** |
+| `nut06a` | 10,000 | 980.369 ms | 460.638 ms | **2.13x** |
+| `epv00` | 10,000 | 744.898 ms | 426.293 ms | **1.75x** |
+| `eqec06 (fixed-epoch)` | 100,000 | 34.975 ms | 7.816 ms | **4.48x** |
+| `fk52h` | 100,000 | 51.519 ms | 24.044 ms | **2.14x** |
+
+See [bindings/python/README.md](bindings/python/README.md) for usage examples, complete benchmark tables, and concurrency notes.
+
 ## Documentation
 
 For detailed API documentation and function lists, please visit [docs.rs/sofars](https://docs.rs/sofars).

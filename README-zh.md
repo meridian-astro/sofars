@@ -49,6 +49,30 @@ fn main() {
 }
 ```
 
+## Python 绑定
+
+`sofars` 在 [bindings/python/](bindings/python/README.md) 提供了基于 PyO3 + `rust-numpy` + Rayon 的 Python 绑定，完整覆盖全部 12 个模块（`consts`, `ts`, `astro`, `cal`, `coords`, `eph`, `erst`, `fundargs`, `pnp`, `projection`, `star`, `vm`），与 Rust 版本保持 0-ULP 比特级一致，并提供释放 GIL 的多核 NumPy `*_batch` 批处理接口。
+
+```bash
+pip install sofars
+```
+
+### 性能对比 `pyerfa`（2 核 CPU 环境）
+
+| 函数 | 样本数 N | `pyerfa` | `sofars(par)` | 相对 `pyerfa` 加速比 |
+| :--- | ---: | ---: | ---: | ---: |
+| `atco13 (fixed-epoch)` | 10,000 | 1649.688 ms | 3.117 ms | **529.28x** |
+| `atco13 (var-epoch)` | 10,000 | 1690.398 ms | 880.260 ms | **1.92x** |
+| `atciq` | 1,000,000 | 297.094 ms | 128.799 ms | **2.31x** |
+| `utctai` | 1,000,000 | 165.798 ms | 83.147 ms | **1.99x** |
+| `c2t06a` | 10,000 | 1033.246 ms | 476.389 ms | **2.17x** |
+| `nut06a` | 10,000 | 980.369 ms | 460.638 ms | **2.13x** |
+| `epv00` | 10,000 | 744.898 ms | 426.293 ms | **1.75x** |
+| `eqec06 (fixed-epoch)` | 100,000 | 34.975 ms | 7.816 ms | **4.48x** |
+| `fk52h` | 100,000 | 51.519 ms | 24.044 ms | **2.14x** |
+
+完整用法示例、全部规模的基准测试结果表以及并发注意事项请查阅 [bindings/python/README.md](bindings/python/README.md)。
+
 ## 文档
 
 详细的 API 说明与函数列表请访问 [docs.rs/sofars](https://docs.rs/sofars)。
