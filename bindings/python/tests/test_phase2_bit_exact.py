@@ -1,11 +1,14 @@
 import json
 from pathlib import Path
+import platform
+import sys
 
 import numpy as np
 
 from sofars import cal, coords, eph, erst, fundargs, pnp, projection, star, vm
 
 REF_PATH = Path(__file__).parent / "rust_bit_exact_phase2_ref.json"
+IS_LINUX_X86_64 = sys.platform == "linux" and platform.machine().lower() in ("x86_64", "amd64")
 
 
 def u64_to_f64(bits_list: list[int]) -> np.ndarray:
@@ -13,19 +16,45 @@ def u64_to_f64(bits_list: list[int]) -> np.ndarray:
 
 
 def assert_bit_exact(got: np.ndarray, expected_bits: list[int], label: str) -> None:
-    got_bits = np.ascontiguousarray(got, dtype=np.float64).reshape(-1).view(np.uint64)
+    got_arr = np.ascontiguousarray(got, dtype=np.float64).reshape(-1)
     exp_bits = np.array(expected_bits, dtype=np.uint64).reshape(-1)
-    if not np.array_equal(got_bits, exp_bits):
-        diff_idx = int(np.flatnonzero(got_bits != exp_bits)[0])
-        raise AssertionError(
-            f"{label} differed at flat index {diff_idx}: "
-            f"got bits={got_bits[diff_idx]:#018x} != expected bits={exp_bits[diff_idx]:#018x}"
+    if IS_LINUX_X86_64:
+        got_bits = got_arr.view(np.uint64)
+        if not np.array_equal(got_bits, exp_bits):
+            diff_idx = int(np.flatnonzero(got_bits != exp_bits)[0])
+            raise AssertionError(
+                f"{label} differed at flat index {diff_idx}: "
+                f"got bits={got_bits[diff_idx]:#018x} != expected bits={exp_bits[diff_idx]:#018x}"
+            )
+    else:
+        np.testing.assert_allclose(
+            got_arr,
+            exp_bits.view(np.float64),
+            rtol=1e-13,
+            atol=1e-14,
+            err_msg=f"{label} exceeded cross-libm tolerance",
         )
 
 
 def assert_scalar_bits(val: float, exp_bit: int, label: str) -> None:
-    got = int(np.float64(val).view(np.uint64))
-    assert got == exp_bit, f"{label}: got {got:#018x} != {exp_bit:#018x}"
+    if IS_LINUX_X86_64:
+        got = int(np.float64(val).view(np.uint64))
+        assert got == exp_bit, f"{label}: got {got:#018x} != {exp_bit:#018x}"
+    else:
+        exp_val = float(np.array([exp_bit], dtype=np.uint64).view(np.float64)[0])
+        np.testing.assert_allclose(
+            val,
+            exp_val,
+            rtol=1e-13,
+            atol=1e-14,
+            err_msg=f"{label} exceeded cross-libm tolerance",
+        )
+
+
+def assert_same_bits(a: np.ndarray, b: np.ndarray, label: str) -> None:
+    a_bits = np.ascontiguousarray(a, dtype=np.float64).reshape(-1).view(np.uint64)
+    b_bits = np.ascontiguousarray(b, dtype=np.float64).reshape(-1).view(np.uint64)
+    np.testing.assert_array_equal(a_bits, b_bits, err_msg=f"{label} bit mismatch")
 
 
 def test_phase2_bit_exact_against_rust_sofars() -> None:
@@ -39,6 +68,15 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
     epj, xp, yp, t_arr = inp["epj"], inp["xp"], inp["yp"], inp["t"]
     xi_arr, eta_arr = inp["xi"], inp["eta"]
 
+    seq_cache: dict[str, np.ndarray] = {}
+
+    def check_batch(got: np.ndarray, expected_bits: list[int], key: str, parallel: bool) -> None:
+        assert_bit_exact(got, expected_bits, f"{key}({parallel})")
+        if not parallel:
+            seq_cache[key] = got
+        else:
+            assert_same_bits(got, seq_cache[key], f"{key}(par vs seq)")
+
     f_d1, f_d2, f_epj = 2456384.5, 0.969254051, 2016.25
 
     # 1. cal
@@ -49,14 +87,14 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
     assert_scalar_bits(j2c[3], cref["jd2cal_f"], "jd2cal.fd")
     assert list(cal.jdcalf(4, f_d1, f_d2)) == cref["jdcalf"]
     for parallel in (False, True):
-        assert_bit_exact(cal.epb_batch(d1, d2, parallel=parallel), cref["epb"], f"epb({parallel})")
+        check_batch(cal.epb_batch(d1, d2, parallel=parallel), cref["epb"], "epb", parallel)
         b0, b1_o = cal.epb2jd_batch(epj, parallel=parallel)
-        assert_bit_exact(b0, cref["epb2jd"][0], f"epb2jd({parallel}).0")
-        assert_bit_exact(b1_o, cref["epb2jd"][1], f"epb2jd({parallel}).1")
-        assert_bit_exact(cal.epj_batch(d1, d2, parallel=parallel), cref["epj"], f"epj({parallel})")
+        check_batch(b0, cref["epb2jd"][0], "epb2jd.0", parallel)
+        check_batch(b1_o, cref["epb2jd"][1], "epb2jd.1", parallel)
+        check_batch(cal.epj_batch(d1, d2, parallel=parallel), cref["epj"], "epj", parallel)
         j0, j1 = cal.epj2jd_batch(epj, parallel=parallel)
-        assert_bit_exact(j0, cref["epj2jd"][0], f"epj2jd({parallel}).0")
-        assert_bit_exact(j1, cref["epj2jd"][1], f"epj2jd({parallel}).1")
+        check_batch(j0, cref["epj2jd"][0], "epj2jd.0", parallel)
+        check_batch(j1, cref["epj2jd"][1], "epj2jd.1", parallel)
 
     # 2. coords
     coref = ref["coords"]
@@ -71,18 +109,18 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
     assert_bit_exact(np.array(coords.gc2gde(6378137.0, 1.0 / 298.257223563, gde), dtype=np.float64), coref["gc2gde"], "gc2gde")
     for parallel in (False, True):
         ha_o, dec_o = coords.ae2hd_batch(a1, b1, 0.65, parallel=parallel)
-        assert_bit_exact(ha_o, coref["ae2hd"][0], f"ae2hd({parallel}).0")
-        assert_bit_exact(dec_o, coref["ae2hd"][1], f"ae2hd({parallel}).1")
+        check_batch(ha_o, coref["ae2hd"][0], "ae2hd.0", parallel)
+        check_batch(dec_o, coref["ae2hd"][1], "ae2hd.1", parallel)
         az_o, el_o = coords.hd2ae_batch(a2, b1, 0.65, parallel=parallel)
-        assert_bit_exact(az_o, coref["hd2ae"][0], f"hd2ae({parallel}).0")
-        assert_bit_exact(el_o, coref["hd2ae"][1], f"hd2ae({parallel}).1")
-        assert_bit_exact(coords.hd2pa_batch(a2, b1, 0.65, parallel=parallel), coref["hd2pa"], f"hd2pa({parallel})")
+        check_batch(az_o, coref["hd2ae"][0], "hd2ae.0", parallel)
+        check_batch(el_o, coref["hd2ae"][1], "hd2ae.1", parallel)
+        check_batch(coords.hd2pa_batch(a2, b1, 0.65, parallel=parallel), coref["hd2pa"], "hd2pa", parallel)
         g0, g1 = coords.g2icrs_batch(a1, b1, parallel=parallel)
-        assert_bit_exact(g0, coref["g2icrs"][0], f"g2icrs({parallel}).0")
-        assert_bit_exact(g1, coref["g2icrs"][1], f"g2icrs({parallel}).1")
+        check_batch(g0, coref["g2icrs"][0], "g2icrs.0", parallel)
+        check_batch(g1, coref["g2icrs"][1], "g2icrs.1", parallel)
         i0, i1 = coords.icrs2g_batch(a1, b1, parallel=parallel)
-        assert_bit_exact(i0, coref["icrs2g"][0], f"icrs2g({parallel}).0")
-        assert_bit_exact(i1, coref["icrs2g"][1], f"icrs2g({parallel}).1")
+        check_batch(i0, coref["icrs2g"][0], "icrs2g.0", parallel)
+        check_batch(i1, coref["icrs2g"][1], "icrs2g.1", parallel)
         for tag, (fn, arg0, arg1) in (
             ("eqec06_fixed", (coords.eqec06_batch, f_d1, f_d2)),
             ("eqec06_var", (coords.eqec06_batch, d1, d2)),
@@ -90,8 +128,8 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
             ("eceq06_var", (coords.eceq06_batch, d1, d2)),
         ):
             o0, o1 = fn(arg0, arg1, a1, b1, parallel=parallel)
-            assert_bit_exact(o0, coref[tag][0], f"{tag}({parallel}).0")
-            assert_bit_exact(o1, coref[tag][1], f"{tag}({parallel}).1")
+            check_batch(o0, coref[tag][0], f"{tag}.0", parallel)
+            check_batch(o1, coref[tag][1], f"{tag}.1", parallel)
         for tag, (fn, arg0) in (
             ("lteqec_fixed", (coords.lteqec_batch, f_epj)),
             ("lteqec_var", (coords.lteqec_batch, epj)),
@@ -99,22 +137,22 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
             ("lteceq_var", (coords.lteceq_batch, epj)),
         ):
             o0, o1 = fn(arg0, a1, b1, parallel=parallel)
-            assert_bit_exact(o0, coref[tag][0], f"{tag}({parallel}).0")
-            assert_bit_exact(o1, coref[tag][1], f"{tag}({parallel}).1")
+            check_batch(o0, coref[tag][0], f"{tag}.0", parallel)
+            check_batch(o1, coref[tag][1], f"{tag}.1", parallel)
 
     # 3. eph
     eref = ref["eph"]
     for parallel in (False, True):
         pvh_o, pvb_o = eph.epv00_batch(d1, d2, parallel=parallel)
         assert pvh_o.shape == (n, 2, 3) and pvb_o.shape == (n, 2, 3)
-        assert_bit_exact(pvh_o, eref["epv00_h"], f"epv00({parallel}).h")
-        assert_bit_exact(pvb_o, eref["epv00_b"], f"epv00({parallel}).b")
+        check_batch(pvh_o, eref["epv00_h"], "epv00.h", parallel)
+        check_batch(pvb_o, eref["epv00_b"], "epv00.b", parallel)
         moon_o = eph.moon98_batch(d1, d2, parallel=parallel)
         assert moon_o.shape == (n, 2, 3)
-        assert_bit_exact(moon_o, eref["moon98"], f"moon98({parallel})")
+        check_batch(moon_o, eref["moon98"], "moon98", parallel)
         plan_o, st_o = eph.plan94_batch(d1, d2, 3, parallel=parallel)
         assert plan_o.shape == (n, 2, 3)
-        assert_bit_exact(plan_o, eref["plan94_pv"], f"plan94({parallel})")
+        check_batch(plan_o, eref["plan94_pv"], "plan94", parallel)
         assert st_o.tolist() == eref["plan94_st"]
 
     # 4. erst
@@ -122,19 +160,19 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
     rnpb = pnp.pnm06a(f_d1, f_d2)
     assert_scalar_bits(erst.gst06(f_d1, f_d2, f_d1, f_d2, rnpb), erref["gst06"], "gst06")
     for parallel in (False, True):
-        assert_bit_exact(erst.ee00_batch(d1, d2, 0.40909, 1e-5, parallel=parallel), erref["ee00"], "ee00")
+        check_batch(erst.ee00_batch(d1, d2, 0.40909, 1e-5, parallel=parallel), erref["ee00"], "ee00", parallel)
         for name in ("ee00a", "ee00b", "ee06a", "eect00", "eqeq94"):
-            assert_bit_exact(getattr(erst, f"{name}_batch")(d1, d2, parallel=parallel), erref[name], name)
+            check_batch(getattr(erst, f"{name}_batch")(d1, d2, parallel=parallel), erref[name], name, parallel)
         for name in ("era00", "gmst82", "gst00b", "gst94"):
-            assert_bit_exact(getattr(erst, f"{name}_batch")(ut1, ut2, parallel=parallel), erref[name], name)
+            check_batch(getattr(erst, f"{name}_batch")(ut1, ut2, parallel=parallel), erref[name], name, parallel)
         for name in ("gmst00", "gmst06", "gst00a", "gst06a"):
-            assert_bit_exact(getattr(erst, f"{name}_batch")(ut1, ut2, d1, d2, parallel=parallel), erref[name], name)
+            check_batch(getattr(erst, f"{name}_batch")(ut1, ut2, d1, d2, parallel=parallel), erref[name], name, parallel)
 
     # 5. fundargs
     faref = ref["fundargs"]
     for parallel in (False, True):
         for name, exp_bits in faref.items():
-            assert_bit_exact(getattr(fundargs, f"{name}_batch")(t_arr, parallel=parallel), exp_bits, name)
+            check_batch(getattr(fundargs, f"{name}_batch")(t_arr, parallel=parallel), exp_bits, name, parallel)
 
     # 6. pnp
     pref = ref["pnp"]
@@ -171,30 +209,30 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
     assert_bit_exact(pn06a_o[7], pref["pn06a_rbpn"], "pn06a.rbpn")
 
     for parallel in (False, True):
-        assert_bit_exact(pnp.c2t06a_batch(d1, d2, ut1, ut2, xp, yp, parallel=parallel), pref["c2t06a"], "c2t06a")
-        assert_bit_exact(pnp.c2i06a_batch(d1, d2, parallel=parallel), pref["c2i06a"], "c2i06a")
-        assert_bit_exact(pnp.pnm06a_batch(d1, d2, parallel=parallel), pref["pnm06a"], "pnm06a")
+        check_batch(pnp.c2t06a_batch(d1, d2, ut1, ut2, xp, yp, parallel=parallel), pref["c2t06a"], "c2t06a", parallel)
+        check_batch(pnp.c2i06a_batch(d1, d2, parallel=parallel), pref["c2i06a"], "c2i06a", parallel)
+        check_batch(pnp.pnm06a_batch(d1, d2, parallel=parallel), pref["pnm06a"], "pnm06a", parallel)
         sp_o = pnp.sp00_batch(d1, d2, parallel=parallel)
-        assert_bit_exact(sp_o, pref["sp00"], "sp00")
-        assert_bit_exact(pnp.pom00_batch(xp, yp, sp_o, parallel=parallel), pref["pom00"], "pom00")
-        assert_bit_exact(pnp.c2tpe_batch(d1, d2, ut1, ut2, 1e-5, -2e-5, xp, yp, parallel=parallel), pref["c2tpe"], "c2tpe")
-        assert_bit_exact(pnp.c2txy_batch(d1, d2, ut1, ut2, 1e-3, -1e-3, xp, yp, parallel=parallel), pref["c2txy"], "c2txy")
+        check_batch(sp_o, pref["sp00"], "sp00", parallel)
+        check_batch(pnp.pom00_batch(xp, yp, sp_o, parallel=parallel), pref["pom00"], "pom00", parallel)
+        check_batch(pnp.c2tpe_batch(d1, d2, ut1, ut2, 1e-5, -2e-5, xp, yp, parallel=parallel), pref["c2tpe"], "c2tpe", parallel)
+        check_batch(pnp.c2txy_batch(d1, d2, ut1, ut2, 1e-3, -1e-3, xp, yp, parallel=parallel), pref["c2txy"], "c2txy", parallel)
         pfw_o = pnp.pfw06_batch(d1, d2, parallel=parallel)
         for k in range(4):
-            assert_bit_exact(pfw_o[k], pref["pfw06"][k], f"pfw06.{k}")
-        assert_bit_exact(pnp.fw2m_batch(*pfw_o, parallel=parallel), pref["fw2m"], "fw2m")
-        assert_bit_exact(pnp.ltp_batch(epj, parallel=parallel), pref["ltp"], "ltp")
+            check_batch(pfw_o[k], pref["pfw06"][k], f"pfw06.{k}", parallel)
+        check_batch(pnp.fw2m_batch(*pfw_o, parallel=parallel), pref["fw2m"], "fw2m", parallel)
+        check_batch(pnp.ltp_batch(epj, parallel=parallel), pref["ltp"], "ltp", parallel)
         nut_o = pnp.nut06a_batch(d1, d2, parallel=parallel)
-        assert_bit_exact(nut_o[0], pref["nut06a"][0], "nut06a.0")
-        assert_bit_exact(nut_o[1], pref["nut06a"][1], "nut06a.1")
+        check_batch(nut_o[0], pref["nut06a"][0], "nut06a.0", parallel)
+        check_batch(nut_o[1], pref["nut06a"][1], "nut06a.1", parallel)
         xys_o = pnp.xys06a_batch(d1, d2, parallel=parallel)
         for k in range(3):
-            assert_bit_exact(xys_o[k], pref["xys06a"][k], f"xys06a.{k}")
+            check_batch(xys_o[k], pref["xys06a"][k], f"xys06a.{k}", parallel)
         pr_o = pnp.prec76_batch(2400000.5, 45000.0, d1, d2, parallel=parallel)
         for k in range(3):
-            assert_bit_exact(pr_o[k], pref["prec76"][k], f"prec76.{k}")
-        assert_bit_exact(pnp.eo06a_batch(d1, d2, parallel=parallel), pref["eo06a"], "eo06a")
-        assert_bit_exact(pnp.s06_batch(d1, d2, xys_o[0], xys_o[1], parallel=parallel), pref["s06"], "s06")
+            check_batch(pr_o[k], pref["prec76"][k], f"prec76.{k}", parallel)
+        check_batch(pnp.eo06a_batch(d1, d2, parallel=parallel), pref["eo06a"], "eo06a", parallel)
+        check_batch(pnp.s06_batch(d1, d2, xys_o[0], xys_o[1], parallel=parallel), pref["s06"], "s06", parallel)
 
     # 7. projection
     pjref = ref["projection"]
@@ -213,15 +251,15 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
     assert orv[2] == pjref["tporv"][2]
     for parallel in (False, True):
         tx_0, tx_1, tx_st = projection.tpxes_batch(a_near, b_near, 1.1, 0.4, parallel=parallel)
-        assert_bit_exact(tx_0, pjref["tpxes"][0], "tpxes.0")
-        assert_bit_exact(tx_1, pjref["tpxes"][1], "tpxes.1")
+        check_batch(tx_0, pjref["tpxes"][0], "tpxes.0", parallel)
+        check_batch(tx_1, pjref["tpxes"][1], "tpxes.1", parallel)
         assert tx_st.tolist() == pjref["tpxes"][2]
         ts_0, ts_1 = projection.tpsts_batch(xi_arr, eta_arr, 1.1, 0.4, parallel=parallel)
-        assert_bit_exact(ts_0, pjref["tpsts"][0], "tpsts.0")
-        assert_bit_exact(ts_1, pjref["tpsts"][1], "tpsts.1")
+        check_batch(ts_0, pjref["tpsts"][0], "tpsts.0", parallel)
+        check_batch(ts_1, pjref["tpsts"][1], "tpsts.1", parallel)
         to = projection.tpors_batch(xi_arr, eta_arr, a_near, b_near, parallel=parallel)
         for k in range(4):
-            assert_bit_exact(to[k], pjref["tpors"][k], f"tpors.{k}")
+            check_batch(to[k], pjref["tpors"][k], f"tpors.{k}", parallel)
         assert to[4].tolist() == pjref["tpors"][4]
 
     # 8. star
@@ -243,14 +281,14 @@ def test_phase2_bit_exact_against_rust_sofars() -> None:
             ("hfk5z_var", star.hfk5z_batch(a1, b1, d1, d2, parallel=parallel)),
         ):
             for k, arr_out in enumerate(res):
-                assert_bit_exact(arr_out, sref[name][k], f"{name}({parallel}).{k}")
+                check_batch(arr_out, sref[name][k], f"{name}.{k}", parallel)
 
     # 9. vm
     vref = ref["vm"]
     for parallel in (False, True):
-        assert_bit_exact(vm.anp_batch(a2 * 3.0, parallel=parallel), vref["anp"], "anp")
-        assert_bit_exact(vm.anpm_batch(a2 * 3.0, parallel=parallel), vref["anpm"], "anpm")
-        assert_bit_exact(vm.seps_batch(a1, b1, a2, b2, parallel=parallel), vref["seps"], "seps")
+        check_batch(vm.anp_batch(a2 * 3.0, parallel=parallel), vref["anp"], "anp", parallel)
+        check_batch(vm.anpm_batch(a2 * 3.0, parallel=parallel), vref["anpm"], "anpm", parallel)
+        check_batch(vm.seps_batch(a1, b1, a2, b2, parallel=parallel), vref["seps"], "seps", parallel)
 
     af_v = vm.af2a("-", 12, 31, 10.3965)
     tf_v = vm.tf2a("+", 14, 34, 16.81183)

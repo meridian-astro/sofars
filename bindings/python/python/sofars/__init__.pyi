@@ -1,4 +1,4 @@
-from typing import Self, final
+from typing import final
 import numpy as np
 from numpy.typing import NDArray
 
@@ -67,7 +67,7 @@ class LdBody:
         bm: float,
         dl: float,
         pv: list[list[float]] | tuple[tuple[float, float, float], tuple[float, float, float]] | NDArray[np.float64],
-    ) -> Self: ...
+    ) -> LdBody: ...
     @property
     def bm(self) -> float: ...
     @property
